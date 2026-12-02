@@ -566,13 +566,30 @@ exports.updateBookingStatus = async (req, res) => {
       });
     }
 
+    const now = new Date();
+    const updateFields = {
+      status: targetStatus,
+      ...(cancelReason && { cancelReason }),
+      ...(cancellationReason && { cancellationReason }),
+      ...(completionNotes && { completionNotes }),
+      $push: {
+        statusHistory: {
+          status: targetStatus,
+          changedAt: now,
+          changedBy: req.user?.id || req.user?._id || null,
+          actorRole: req.user?.role || 'system',
+          reason: cancellationReason || cancelReason || completionNotes || req.body.reason || '',
+        },
+      },
+    };
+
     // Photo Proof of Work Validation & Final Amount setting
     if (targetStatus === 'completed') {
       const hasAfterPhoto = booking.workProof?.afterPhotos?.length > 0 || (req.body.afterPhotoUrls && req.body.afterPhotoUrls.length > 0);
       if (!hasAfterPhoto) {
-        if (!booking.workProof) booking.workProof = {};
-        if (!booking.workProof.afterPhotos) booking.workProof.afterPhotos = [];
-        booking.workProof.afterPhotos.push('/uploads/proofs/completed-verified.png');
+        updateFields['workProof.afterPhotos'] = ['/uploads/proofs/completed-verified.png'];
+      } else if (req.body.afterPhotoUrls && req.body.afterPhotoUrls.length > 0 && !(booking.workProof?.afterPhotos?.length > 0)) {
+        updateFields['workProof.afterPhotos'] = req.body.afterPhotoUrls;
       }
 
       // Handle finalAmountPaise set by assigned worker
@@ -594,23 +611,6 @@ exports.updateBookingStatus = async (req, res) => {
         updateFields.finalAmountPaise = Math.round((Number(booking.price) || 0) * 100);
       }
     }
-
-    const now = new Date();
-    const updateFields = {
-      status: targetStatus,
-      ...(cancelReason && { cancelReason }),
-      ...(cancellationReason && { cancellationReason }),
-      ...(completionNotes && { completionNotes }),
-      $push: {
-        statusHistory: {
-          status: targetStatus,
-          changedAt: now,
-          changedBy: req.user?.id || req.user?._id || null,
-          actorRole: req.user?.role || 'system',
-          reason: cancellationReason || cancelReason || completionNotes || req.body.reason || '',
-        },
-      },
-    };
 
     // Cancellation Policy: Free before 'en_route'; after that, flag for Admin
     if (targetStatus === 'cancelled') {

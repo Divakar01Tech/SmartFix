@@ -468,6 +468,7 @@ exports.createOrder = async (req, res) => {
 
       return res.status(200).json({
         success: true,
+        paidWithWallet: true,
         paidByWalletOnly: true,
         message: 'Payment completed successfully using your wallet balance.',
         bookingId,
