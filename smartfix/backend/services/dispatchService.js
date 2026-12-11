@@ -53,10 +53,13 @@ const dispatchNext = async (bookingId, io) => {
 
     const attemptedWorkerIds = pastAttempts.map(a => a.workerId.toString());
 
-    // Find workers within 5km, Available, verified, matching category
+    // Find workers within 5km, Online, Available, verified, matching category
     const conditions = [
       {
         role: { $in: ['handyman', 'worker'] },
+        isOnline: true,
+        isBlocked: { $ne: true },
+        isSuspended: { $ne: true },
         $or: [
           { availabilityStatus: { $in: ['Available', 'available'] } },
           { isAvailable: true },

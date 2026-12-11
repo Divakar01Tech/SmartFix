@@ -8,6 +8,7 @@ import WorkerCard from '../components/WorkerCard';
 import HandymanMap from '../components/HandymanMap';
 import OnlineWorkersWidget from '../components/OnlineWorkersWidget';
 import { apiService } from '../services/api';
+import socket from '../services/socket';
 import { getWorkerDistance, getCityBase } from '../utils/distance';
 import { getUserCurrentLocation } from '../utils/geolocation';
 import { Search, MapPin, Map, LayoutGrid, RotateCcw, Navigation, Wrench, Sparkles, Info, AlertTriangle, Heart } from 'lucide-react';
@@ -31,7 +32,7 @@ const Browse = () => {
   const [selectedSubService, setSelectedSubService] = useState('all');
   const [location, setLocation] = useState('all');
   const [within5km, setWithin5km] = useState(false);
-  const [onlineOnly, setOnlineOnly] = useState(initialOnline);
+  const [onlineOnly, setOnlineOnly] = useState(true);
   const [savedOnly, setSavedOnly] = useState(false);
   const [viewMode, setViewMode] = useState('grid');
   const [userGps, setUserGps] = useState(null);
@@ -60,19 +61,27 @@ const Browse = () => {
 
   useEffect(() => {
     fetchWorkersData();
+    if (!socket) return;
+    const handleWorkerOnlineUpdate = () => {
+      fetchWorkersData();
+    };
+    socket.on('worker-online-update', handleWorkerOnlineUpdate);
+    return () => {
+      socket.off('worker-online-update', handleWorkerOnlineUpdate);
+    };
   }, []);
 
   const handleFetchUserGps = async () => {
     setLocatingGps(true);
     try {
-      const coords = await getUserCurrentLocation({ enableHighAccuracy: true, timeout: 8000 });
+      const coords = await getUserCurrentLocation({ enableHighAccuracy: true, timeout: 12000, allowIpFallback: true });
       setUserGps({ lat: coords.lat, lng: coords.lng });
       setLocatingGps(false);
       setGpsError('');
     } catch (err) {
       console.warn('GPS location error:', err.message);
       setLocatingGps(false);
-      setGpsError('Unable to fetch live GPS position. Please ensure location permissions are granted.');
+      setGpsError(err.message || 'Unable to fetch live GPS position. Please ensure location permissions are granted.');
     }
   };
 
@@ -165,8 +174,13 @@ const Browse = () => {
         // Proximity Rule: <= 5.0 km when within5km toggle active
         const matchesProximity = within5km ? w.distance <= 5.0 : true;
 
-        const isOnline = w.isAvailable !== false && w.isOnline !== false;
-        const matchesOnline = !onlineOnly || isOnline;
+        // Strict Online Enforcement: Customers only see workers who are currently online
+        const isOnline =
+          w.isOnline === true &&
+          w.isAvailable !== false &&
+          w.availability !== 'offline' &&
+          w.availabilityStatus !== 'Offline';
+        const matchesOnline = isOnline;
 
         const matchesSubService =
           selectedSubService === 'all' ||
@@ -424,7 +438,7 @@ const Browse = () => {
         <div className="row g-4 mb-4">
           <div className="col-12 col-lg-7">
             <div className="sticky-top" style={{ top: '90px', zIndex: 10 }}>
-              <HandymanMap workers={filteredWorkers} selectedLocation={location} />
+              <HandymanMap workers={filteredWorkers} selectedLocation={location} externalUserPos={userGps} />
             </div>
           </div>
           <div className="col-12 col-lg-5">
@@ -436,7 +450,7 @@ const Browse = () => {
           </div>
         </div>
       ) : viewMode === 'map' ? (
-        <HandymanMap workers={filteredWorkers} selectedLocation={location} />
+        <HandymanMap workers={filteredWorkers} selectedLocation={location} externalUserPos={userGps} />
       ) : loading ? (
         <div className="row row-cols-1 row-cols-md-2 row-cols-lg-3 g-4">
           {[1, 2, 3, 4, 5, 6].map((n) => (

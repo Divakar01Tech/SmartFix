@@ -5,6 +5,7 @@ const {
   getWorkerMe,
   uploadKyc,
   toggleAvailability,
+  workerHeartbeat,
   getEarnings,
 } = require('../controllers/workerAuthController');
 const {
@@ -26,6 +27,7 @@ router.post('/interview/answer', submitWorkerAnswer);
 
 // Guarded by requireApprovedWorker (re-reads from DB, blocks pending/rejected)
 router.patch('/availability', protect, requireApprovedWorker, toggleAvailability);
+router.post('/heartbeat', protect, requireWorker, workerHeartbeat);
 router.get('/earnings', protect, requireApprovedWorker, getEarnings);
 router.get('/insights', protect, requireWorker, getWorkerInsights);
 

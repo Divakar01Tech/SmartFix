@@ -27,6 +27,8 @@ export default function BookingForm() {
   const [description, setDescription] = useState(queryNotes);
   const [address, setAddress] = useState('');
   const [coordinates, setCoordinates] = useState({ lat: 9.8433, lng: 78.4809 }); // Default Tamil Nadu (Sivagangai center)
+  const [locationConfirmed, setLocationConfirmed] = useState(false);
+  const [locationSource, setLocationSource] = useState('detecting');
 
   // Scheduling
   const [scheduledDate, setScheduledDate] = useState(() => new Date().toISOString().split('T')[0]);
@@ -158,6 +160,8 @@ export default function BookingForm() {
   const handleLocationPicked = (coords) => {
     if (coords?.lat && coords?.lng) {
       setCoordinates({ lat: coords.lat, lng: coords.lng });
+      setLocationConfirmed(true);
+      setLocationSource(coords.source || 'gps');
       setGeoError('');
     }
   };
@@ -524,6 +528,9 @@ export default function BookingForm() {
               {/* Interactive Live Spot Map */}
               <div className="border rounded-4 overflow-hidden mb-3 shadow-xs">
                 <LocationPickerMap
+                  externalLat={coordinates.lat}
+                  externalLng={coordinates.lng}
+                  autoLocate={true}
                   onLocationSelect={handleLocationPicked}
                   onAddressSelect={handleAddressPicked}
                   initialAddress={address}
@@ -533,9 +540,13 @@ export default function BookingForm() {
               {/* Coordinates & Doorstep / Landmark Address Input */}
               <div className="p-3 bg-light rounded-3 border mb-3">
                 <div className="d-flex align-items-center justify-content-between mb-2">
-                  <span className="small fw-bold text-dark">📍 Doorstep Spot Coordinates:</span>
-                  <span className="badge bg-primary font-monospace px-2 py-1">
-                    {coordinates.lat.toFixed(4)}, {coordinates.lng.toFixed(4)}
+                  <span className="small fw-bold text-dark">
+                    {locationConfirmed
+                      ? `📍 Live Spot Confirmed (${locationSource === 'gps' ? 'Device GPS' : locationSource === 'ip' ? 'Network Approx' : 'Pinned'}):`
+                      : '⏳ Detecting Live Spot Coordinates:'}
+                  </span>
+                  <span className={`badge font-monospace px-2 py-1 ${locationConfirmed ? 'bg-success' : 'bg-primary'}`}>
+                    {coordinates.lat.toFixed(5)}, {coordinates.lng.toFixed(5)}
                   </span>
                 </div>
 

@@ -81,14 +81,20 @@ function LeafletChangeView({ center, zoom = 13 }) {
   return null;
 }
 
-const HandymanMap = ({ workers = [], selectedLocation = 'all', onSelectWorker }) => {
+const HandymanMap = ({ workers = [], selectedLocation = 'all', onSelectWorker, externalUserPos = null }) => {
   const navigate = useNavigate();
   const { user } = useAuth();
   const [selectedWorker, setSelectedWorker] = useState(null);
   const [selectedWorkerPos, setSelectedWorkerPos] = useState(null);
   const [mapType, setMapType] = useState('hybrid'); // Default to Google Satellite Hybrid
-  const [userPos, setUserPos] = useState(null);
+  const [userPos, setUserPos] = useState(externalUserPos);
   const [locatingGps, setLocatingGps] = useState(false);
+
+  useEffect(() => {
+    if (externalUserPos?.lat && externalUserPos?.lng) {
+      setUserPos(externalUserPos);
+    }
+  }, [externalUserPos?.lat, externalUserPos?.lng]);
 
   // Filter out self and same trade workers if user is handyman
   const displayWorkers = workers.filter((w) => {
@@ -127,7 +133,7 @@ const HandymanMap = ({ workers = [], selectedLocation = 'all', onSelectWorker })
   const handleFetchUserGps = async () => {
     setLocatingGps(true);
     try {
-      const coords = await getUserCurrentLocation({ enableHighAccuracy: true, timeout: 8000 });
+      const coords = await getUserCurrentLocation({ enableHighAccuracy: true, timeout: 12000, allowIpFallback: true });
       setUserPos({ lat: coords.lat, lng: coords.lng });
       setLocatingGps(false);
     } catch (err) {
@@ -303,7 +309,7 @@ const HandymanMap = ({ workers = [], selectedLocation = 'all', onSelectWorker })
                 </div>
                 <button
                   className="popup-btn"
-                  onClick={() => navigate(`/booking/${selectedWorker._id || selectedWorker.id}`)}
+                  onClick={() => navigate(`/customer/book/${selectedWorker._id || selectedWorker.id}`)}
                 >
                   Book Now
                 </button>
@@ -364,7 +370,7 @@ const HandymanMap = ({ workers = [], selectedLocation = 'all', onSelectWorker })
                     </div>
                     <button
                       className="popup-btn"
-                      onClick={() => navigate(`/booking/${worker.id || worker._id}`)}
+                      onClick={() => navigate(`/customer/book/${worker.id || worker._id}`)}
                     >
                       Book Now
                     </button>

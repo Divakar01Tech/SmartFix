@@ -2,6 +2,7 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import { MapPin, ChevronDown, Search, Loader2, AlertTriangle, CheckCircle2, Navigation, X, Info } from 'lucide-react';
 import { getApiBase } from '../services/api';
+import { getUserCurrentLocation } from '../utils/geolocation';
 import LocationPickerMap from './LocationPickerMap';
 import './LocationPicker.css';
 
@@ -286,21 +287,16 @@ const LocationPicker = ({
   }, [selectedDistrict, selectedTaluk]);
 
   // ── Use Current GPS ──
-  const handleGPS = () => {
+  const handleGPS = async () => {
     setLocatingGps(true);
-    navigator.geolocation.getCurrentPosition(
-      async (pos) => {
-        const lat = pos.coords.latitude;
-        const lng = pos.coords.longitude;
-        setLocatingGps(false);
-        await handleMapPinChange({ lat, lng });
-      },
-      () => {
-        setLocatingGps(false);
-        showToast(t('lp_gps_error', 'Could not get your location.'));
-      },
-      { enableHighAccuracy: true, timeout: 8000 }
-    );
+    try {
+      const coords = await getUserCurrentLocation({ enableHighAccuracy: true, timeout: 12000, allowIpFallback: true });
+      setLocatingGps(false);
+      await handleMapPinChange({ lat: coords.lat, lng: coords.lng });
+    } catch {
+      setLocatingGps(false);
+      showToast(t('lp_gps_error', 'Could not get your location.'));
+    }
   };
 
   // ── Waitlist ──

@@ -8,7 +8,7 @@ import {
   normalizeRole,
   STORAGE_KEYS,
 } from '../utils/authStorage';
-import { reconnectSocketForRole } from '../services/socket';
+import socket, { reconnectSocketForRole } from '../services/socket';
 
 export const AuthContext = createContext(null);
 
@@ -431,7 +431,37 @@ export const AuthProvider = ({ children }) => {
     window.location.href = '/customer/login';
   };
 
-  const logoutWorker = () => {
+  const updateWorkerState = useCallback((patch) => {
+    setWorkerUser((prev) => {
+      if (!prev) return prev;
+      const next = { ...prev, ...patch };
+      const existingToken = getPortalToken('worker');
+      if (existingToken) {
+        setPortalAuth('worker', existingToken, next);
+      }
+      return next;
+    });
+  }, []);
+
+  const logoutWorker = async () => {
+    const wToken = getPortalToken('worker');
+    try {
+      if (socket && socket.connected) {
+        socket.emit('worker:offline');
+      }
+      if (wToken) {
+        await fetch(`${getApiBase()}/worker/auth/logout`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${wToken}`,
+          },
+          keepalive: true,
+        }).catch(() => {});
+      }
+    } catch {
+      // Proceed with local logout even if network call fails
+    }
     logoutRole('worker');
     window.location.href = '/worker/login';
   };
@@ -462,6 +492,7 @@ export const AuthProvider = ({ children }) => {
         adminLogin,
         adminVerifyOtp,
         setAuthSession,
+        updateWorkerState,
         completeProfile,
         forgotPasswordSendOtp,
         forgotPasswordVerifyOtp,

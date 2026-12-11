@@ -24,7 +24,7 @@ const OnlineWorkersWidget = ({ title }) => {
         const filtered = data
           .map((w, idx) => ({ ...w, distance: getWorkerDistance(w, 9.8433, 78.4809, idx) }))
           .filter((w) => {
-            if (w.isAvailable === false || w.isOnline === false) return false;
+            if (w.isOnline !== true || w.isAvailable === false || w.availability === 'offline' || w.availabilityStatus === 'Offline') return false;
             // 5 KM DISTANCE RULE: Exclude workers beyond 5.0 km
             if (w.distance > 5.0) return false;
 
@@ -126,7 +126,7 @@ const OnlineWorkersWidget = ({ title }) => {
 
                 <div className="d-flex gap-2 mt-auto">
                   {/* Pre-booking calling disabled */}
-                  <Link to={`/booking/${workerId}`} className="btn btn-sm btn-primary fw-bold w-100 rounded-2">
+                  <Link to={`/customer/book/${workerId}`} className="btn btn-sm btn-primary fw-bold w-100 rounded-2">
                     {t('instant_book')}
                   </Link>
                 </div>

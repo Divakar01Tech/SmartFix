@@ -26,6 +26,7 @@ import {
   Compass
 } from 'lucide-react';
 import { calculateDistance } from '../utils/distance';
+import { watchUserLocation } from '../utils/geolocation';
 import socket from '../services/socket';
 import './LiveTrackerMap.css';
 
@@ -186,6 +187,13 @@ const LiveTrackerMap = ({
   const [customerPos, setCustomerPos] = useState({ lat: defaultLat, lng: defaultLng });
   const [userGpsActive, setUserGpsActive] = useState(!!initialUserLat);
 
+  useEffect(() => {
+    if (Number.isFinite(Number(initialUserLat)) && Number.isFinite(Number(initialUserLng))) {
+      setCustomerPos({ lat: Number(initialUserLat), lng: Number(initialUserLng) });
+      setUserGpsActive(true);
+    }
+  }, [initialUserLat, initialUserLng]);
+
   // Worker position and heading state
   const [workerPos, setWorkerPos] = useState({
     lat: defaultLat + 0.012,
@@ -318,22 +326,21 @@ const LiveTrackerMap = ({
   }, [bookingId, workerPos.lat, workerPos.lng]);
 
   // =========================================================================
-  // 3. Continuous Customer GPS via watchPosition
+  // 3. Continuous Customer GPS via watchUserLocation (with mobile fallback)
   // =========================================================================
   useEffect(() => {
-    if (!navigator.geolocation) return;
-    const watchId = navigator.geolocation.watchPosition(
-      (pos) => {
-        setCustomerPos({ lat: pos.coords.latitude, lng: pos.coords.longitude });
+    const stopWatch = watchUserLocation(
+      (coords) => {
+        setCustomerPos({ lat: coords.lat, lng: coords.lng });
         setUserGpsActive(true);
       },
       (err) => {
         console.warn('Customer GPS watch error:', err.message);
       },
-      { enableHighAccuracy: true, timeout: 10000, maximumAge: 5000 }
+      { enableHighAccuracy: true }
     );
     return () => {
-      navigator.geolocation.clearWatch(watchId);
+      if (stopWatch) stopWatch();
     };
   }, []);
 

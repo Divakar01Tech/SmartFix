@@ -169,7 +169,7 @@ const AdminPanel = ({ initialTab }) => {
         reviewFlagsRes,
         paymentsRes
       ] = await Promise.all([
-        apiService.getWorkers().catch(() => []),
+        apiService.getWorkers({ includeOffline: 'true' }).catch(() => []),
         apiService.getPendingCaptains('Pending').catch(() => []),
         apiService.getAdminCustomersData().catch(() => ({ customers: [], inactiveOneMonthCount: 0 })),
         apiService.getAdminAnalytics().catch(() => null),

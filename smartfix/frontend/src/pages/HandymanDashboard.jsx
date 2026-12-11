@@ -6,6 +6,7 @@ import { useLanguage } from '../context/LanguageContext';
 import { mockBookings } from '../data/mockData';
 import { apiService } from '../services/api';
 import socket from '../services/socket';
+import { watchUserLocation } from '../utils/geolocation';
 import LiveTrackerMap from '../components/LiveTrackerMap';
 import SkillInterviewModal from '../components/SkillInterviewModal';
 import WorkerScorecard from '../components/WorkerScorecard';
@@ -21,10 +22,20 @@ import './Dashboard.css';
 
 const HandymanDashboard = ({ initialTab }) => {
   const location = useLocation();
-  const { user, updateProfile } = useAuth();
+  const { user, updateProfile, updateWorkerState } = useAuth();
   const { startCall } = useCall();
   const { t } = useLanguage();
-  const [isOnline, setIsOnline] = useState(true);
+  const [isOnline, setIsOnline] = useState(() =>
+    Boolean(user?.isOnline && user?.availability !== 'offline' && user?.availabilityStatus !== 'Offline')
+  );
+
+  useEffect(() => {
+    if (user) {
+      setIsOnline(
+        Boolean(user.isOnline && user.availability !== 'offline' && user.availabilityStatus !== 'Offline')
+      );
+    }
+  }, [user?.isOnline, user?.availability, user?.availabilityStatus]);
 
   const getTabFromPath = () => {
     if (initialTab) return initialTab;
@@ -191,14 +202,13 @@ const HandymanDashboard = ({ initialTab }) => {
     activeBookingIdRef.current = activeJob?._id || activeJob?.id || null;
   }, [bookings]);
 
-  // Live GPS Watch Broadcast Effect
-  // Emits canonical 'worker-location' event
+  // Live GPS Watch Broadcast Effect (uses multi-layer mobile fallback)
+  // Emits canonical 'location-update' event
   useEffect(() => {
     if (isOnline && navigator.geolocation) {
-      // 1. Start watchPosition to react immediately to movement
-      gpsWatchIdRef.current = navigator.geolocation.watchPosition(
-        (pos) => {
-          const { latitude, longitude, heading = 0, speed = 0 } = pos.coords;
+      const stopWatch = watchUserLocation(
+        (coords) => {
+          const { lat: latitude, lng: longitude, heading = 0, speed = 0 } = coords;
           setCurrentLat(latitude);
           setCurrentLng(longitude);
           setGpsActive(true);
@@ -217,10 +227,10 @@ const HandymanDashboard = ({ initialTab }) => {
           console.warn('GPS Watch Notice:', err.message);
           setGpsActive(false);
         },
-        { enableHighAccuracy: true, maximumAge: 2000, timeout: 10000 }
+        { enableHighAccuracy: true }
       );
 
-      // 2. Fallback Polling interval: Emit even if stationary (every 10s)
+      // Fallback Polling interval: Emit even if stationary (every 10s)
       const forceEmitInterval = setInterval(() => {
         if (socket && isOnline && latestGpsRef.current) {
           socket.emit('location-update', {
@@ -233,9 +243,7 @@ const HandymanDashboard = ({ initialTab }) => {
       }, 10000);
 
       return () => {
-        if (gpsWatchIdRef.current) {
-          navigator.geolocation.clearWatch(gpsWatchIdRef.current);
-        }
+        if (stopWatch) stopWatch();
         clearInterval(forceEmitInterval);
       };
     } else {
@@ -620,18 +628,39 @@ const HandymanDashboard = ({ initialTab }) => {
             <button
               type="button"
               className="toggle-switch-btn"
-              onClick={() => {
+              onClick={async () => {
                 if (!isApprovedWorker) {
                   setToastMessage('⚠️ You cannot go online until your account is approved by Admin.');
                   return;
                 }
                 const nextState = !isOnline;
+                const nextAvailability = nextState ? 'available' : 'offline';
                 setIsOnline(nextState);
+                if (updateWorkerState) {
+                  updateWorkerState({
+                    isOnline: nextState,
+                    isAvailable: nextState,
+                    availability: nextAvailability,
+                    availabilityStatus: nextState ? 'Available' : 'Offline',
+                  });
+                }
                 if (socket) {
                   socket.emit('worker-status-changed', {
                     workerId: user?._id || user?.id,
                     isOnline: nextState,
+                    availability: nextAvailability,
+                    lat: gpsActive ? currentLat : undefined,
+                    lng: gpsActive ? currentLng : undefined,
                   });
+                }
+                try {
+                  await apiService.workerToggleAvailability(
+                    nextAvailability,
+                    null,
+                    gpsActive ? { lat: currentLat, lng: currentLng } : null
+                  );
+                } catch (err) {
+                  console.warn('Toggle availability sync warning:', err.message);
                 }
               }}
             >

@@ -636,15 +636,49 @@ exports.loginWorker = async (req, res) => {
     // 4. Success: Reset failed attempts & lockUntil
     worker.failedLoginAttempts = 0;
     worker.lockUntil = null;
-    await worker.save();
 
     // 5. Account suspension check
     if (worker.verificationStatus === 'suspended' || worker.isSuspended || worker.isBlocked) {
+      await worker.save();
       return res.status(403).json({
         success: false,
         suspended: true,
         verificationStatus: 'suspended',
         message: 'Account suspended, contact support',
+      });
+    }
+
+    // Mark approved worker online upon login
+    const isApproved =
+      worker.isApproved === true ||
+      ['approved', 'verified'].includes(String(worker.verificationStatus || '').toLowerCase()) ||
+      String(worker.overallStatus || '').toLowerCase() === 'approved';
+
+    if (isApproved) {
+      worker.isOnline = true;
+      worker.isAvailable = true;
+      worker.availability = 'available';
+      worker.availabilityStatus = 'Available';
+      worker.manualOffline = false;
+      worker.lastSeenAt = new Date();
+    } else {
+      worker.isOnline = false;
+      worker.isAvailable = false;
+      worker.availability = 'offline';
+      worker.availabilityStatus = 'Offline';
+    }
+
+    await worker.save();
+
+    const io = req.app?.get('io');
+    if (io && isApproved) {
+      io.emit('worker-online-update', {
+        workerId: String(worker._id),
+        isOnline: true,
+        isAvailable: true,
+        availability: 'available',
+        availabilityStatus: 'Available',
+        lastSeenAt: worker.lastSeenAt,
       });
     }
 
@@ -665,8 +699,51 @@ exports.loginWorker = async (req, res) => {
 
 // ============================================================================
 // 5. POST /api/worker/auth/logout
+// Marks worker offline immediately when logging out of their portal.
 // ============================================================================
 exports.logoutWorker = async (req, res) => {
+  try {
+    let workerId = req.user?.id || req.user?.userId || null;
+    if (!workerId) {
+      const authHeader = req.headers.authorization || '';
+      const rawToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : req.body?.token;
+      if (rawToken) {
+        try {
+          const decoded = jwt.verify(rawToken, JWT_SECRET);
+          workerId = decoded.id || decoded.userId;
+        } catch {
+          // Ignore invalid/expired token on logout
+        }
+      }
+    }
+
+    if (workerId) {
+      await User.findByIdAndUpdate(workerId, {
+        $set: {
+          isOnline: false,
+          isAvailable: false,
+          availability: 'offline',
+          availabilityStatus: 'Offline',
+          manualOffline: false,
+          lastSeenAt: new Date(),
+        },
+      }).catch(() => {});
+
+      const io = req.app?.get('io');
+      if (io) {
+        io.emit('worker-online-update', {
+          workerId: String(workerId),
+          isOnline: false,
+          isAvailable: false,
+          availability: 'offline',
+          availabilityStatus: 'Offline',
+        });
+      }
+    }
+  } catch (err) {
+    console.warn('Worker logout status update warning:', err.message);
+  }
+
   return res.status(200).json({
     success: true,
     message: 'Logged out successfully',
@@ -935,7 +1012,7 @@ exports.uploadKyc = async (req, res) => {
 // ============================================================================
 exports.toggleAvailability = async (req, res) => {
   try {
-    const { availability } = req.body;
+    const { availability, lat, lng } = req.body;
     if (!['available', 'busy', 'offline'].includes(availability)) {
       return res.status(400).json({ success: false, message: 'Availability must be available, busy, or offline.' });
     }
@@ -945,20 +1022,114 @@ exports.toggleAvailability = async (req, res) => {
     worker.availabilityStatus = availability.charAt(0).toUpperCase() + availability.slice(1);
     worker.isAvailable = availability === 'available';
     worker.isOnline = availability !== 'offline';
+    worker.manualOffline = availability === 'offline';
+    worker.lastSeenAt = new Date();
+    if (Number.isFinite(Number(lat)) && Number.isFinite(Number(lng))) {
+      worker.lat = Number(lat);
+      worker.lng = Number(lng);
+      worker.locationUpdatedAt = new Date();
+      worker.currentLocation = { type: 'Point', coordinates: [Number(lng), Number(lat)] };
+      worker.locationPoint = { type: 'Point', coordinates: [Number(lng), Number(lat)] };
+    }
     await worker.save();
 
-    // Trigger AI KYC check in background
-    analyzeKycDocument(worker._id).catch(err => {
-      console.error('Worker uploadKyc AI check error:', err.message);
-    });
+    const io = req.app?.get('io');
+    if (io) {
+      io.emit('worker-online-update', {
+        workerId: String(worker._id),
+        isOnline: worker.isOnline,
+        isAvailable: worker.isAvailable,
+        availability: worker.availability,
+        availabilityStatus: worker.availabilityStatus,
+        lastSeenAt: worker.lastSeenAt,
+      });
+    }
 
     return res.status(200).json({
       success: true,
       message: `Availability updated to ${availability}`,
       availability: worker.availability,
+      isOnline: worker.isOnline,
+      isAvailable: worker.isAvailable,
+      worker: toSafeWorker(worker),
     });
   } catch (err) {
     return res.status(500).json({ success: false, message: 'Failed to update availability: ' + err.message });
+  }
+};
+
+// ============================================================================
+// 9b. POST /api/worker/heartbeat (Requires Authenticated Worker)
+// Monitors active worker browser session and sets online/offline accordingly.
+// ============================================================================
+exports.workerHeartbeat = async (req, res) => {
+  try {
+    const userId = req.user?.id || req.user?.userId;
+    if (!userId) {
+      return res.status(401).json({ success: false, message: 'Authentication required.' });
+    }
+
+    const { offline, lat, lng } = req.body || {};
+    const worker = await User.findById(userId);
+    if (!worker || (worker.role !== 'worker' && worker.role !== 'handyman')) {
+      return res.status(404).json({ success: false, message: 'Worker not found.' });
+    }
+
+    const isApproved =
+      worker.isApproved === true ||
+      ['approved', 'verified'].includes(String(worker.verificationStatus || '').toLowerCase()) ||
+      String(worker.overallStatus || '').toLowerCase() === 'approved';
+
+    const prevOnline = !!worker.isOnline;
+    worker.lastSeenAt = new Date();
+
+    if (Number.isFinite(Number(lat)) && Number.isFinite(Number(lng))) {
+      worker.lat = Number(lat);
+      worker.lng = Number(lng);
+      worker.locationUpdatedAt = new Date();
+      worker.currentLocation = { type: 'Point', coordinates: [Number(lng), Number(lat)] };
+      worker.locationPoint = { type: 'Point', coordinates: [Number(lng), Number(lat)] };
+    }
+
+    if (offline === true) {
+      worker.isOnline = false;
+      worker.isAvailable = false;
+      worker.availability = 'offline';
+      worker.availabilityStatus = 'Offline';
+    } else if (isApproved && !worker.manualOffline) {
+      worker.isOnline = true;
+      if (worker.availability === 'offline' || !worker.availability) {
+        worker.availability = 'available';
+        worker.availabilityStatus = 'Available';
+        worker.isAvailable = true;
+      }
+    }
+
+    await worker.save();
+
+    if (prevOnline !== worker.isOnline) {
+      const io = req.app?.get('io');
+      if (io) {
+        io.emit('worker-online-update', {
+          workerId: String(worker._id),
+          isOnline: worker.isOnline,
+          isAvailable: worker.isAvailable,
+          availability: worker.availability,
+          availabilityStatus: worker.availabilityStatus,
+          lastSeenAt: worker.lastSeenAt,
+        });
+      }
+    }
+
+    return res.status(200).json({
+      success: true,
+      isOnline: worker.isOnline,
+      isAvailable: worker.isAvailable,
+      availability: worker.availability,
+      lastSeenAt: worker.lastSeenAt,
+    });
+  } catch (err) {
+    return res.status(500).json({ success: false, message: 'Heartbeat failed: ' + err.message });
   }
 };
 

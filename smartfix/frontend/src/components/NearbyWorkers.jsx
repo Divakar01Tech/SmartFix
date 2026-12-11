@@ -1,6 +1,7 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import { apiService } from '../services/api';
+import socket from '../services/socket';
 import { ShieldCheck, MapPin, Clock, Users, Wrench, CheckCircle } from 'lucide-react';
 
 export default function NearbyWorkers({ lat, lng, category }) {
@@ -9,29 +10,34 @@ export default function NearbyWorkers({ lat, lng, category }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
-  useEffect(() => {
+  const fetchNearby = useCallback(async () => {
     if (!lat || !lng) return;
-
-    let isMounted = true;
-    const fetchNearby = async () => {
-      setLoading(true);
-      setError('');
-      try {
-        const data = await apiService.getNearbyWorkers(lat, lng, category || '');
-        if (isMounted) setWorkers(data || []);
-      } catch (err) {
-        if (isMounted) setError(err.message || 'Unable to scan for nearby workers');
-      } finally {
-        if (isMounted) setLoading(false);
-      }
-    };
-
-    fetchNearby();
-
-    return () => {
-      isMounted = false;
-    };
+    setLoading(true);
+    setError('');
+    try {
+      const data = await apiService.getNearbyWorkers(lat, lng, category || '');
+      setWorkers(data || []);
+    } catch (err) {
+      setError(err.message || 'Unable to scan for nearby workers');
+    } finally {
+      setLoading(false);
+    }
   }, [lat, lng, category]);
+
+  useEffect(() => {
+    fetchNearby();
+  }, [fetchNearby]);
+
+  useEffect(() => {
+    if (!socket) return;
+    const handleOnlineUpdate = () => {
+      fetchNearby();
+    };
+    socket.on('worker-online-update', handleOnlineUpdate);
+    return () => {
+      socket.off('worker-online-update', handleOnlineUpdate);
+    };
+  }, [fetchNearby]);
 
   if (!lat || !lng) {
     return (

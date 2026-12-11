@@ -1,25 +1,53 @@
 const mongoose = require('mongoose');
+const jwt = require('jsonwebtoken');
 const User = require('../models/User');
 const { sanitizeWorkerForPublic } = require('../utils/sanitizer');
 
+const JWT_SECRET = process.env.JWT_SECRET || 'smartfix_secret_key_2026';
+
+function isAdminRequest(req) {
+  try {
+    const authHeader = req.headers.authorization || '';
+    if (!authHeader.startsWith('Bearer ')) return false;
+    const token = authHeader.slice(7).trim();
+    const decoded = jwt.verify(token, JWT_SECRET);
+    return String(decoded?.role || '').toLowerCase() === 'admin';
+  } catch {
+    return false;
+  }
+}
+
 // @route  GET /api/workers
-// @desc   Browse handymen, filterable by trade, location, search, and online status (KYC Verified only)
+// @desc   Browse handymen, filterable by trade, location, search, and online status (KYC Verified + Online only for customers)
 exports.getWorkers = async (req, res) => {
   try {
-    const { trade, location, search } = req.query;
+    const { trade, location, search, includeOffline } = req.query;
+    const allowOffline = includeOffline === 'true' && isAdminRequest(req);
 
     const conditions = [
       {
         role: { $in: ['handyman', 'worker'] },
+        isBlocked: { $ne: true },
+        isSuspended: { $ne: true },
         $or: [
           { verificationStatus: { $in: ['Verified', 'verified', 'approved'] } },
           { overallStatus: 'approved' },
           { isVerified: true },
+          { isApproved: true },
         ],
         // Exclude demo workers from real customer results unless SHOW_DEMO_DATA env flag is set
         ...(process.env.SHOW_DEMO_DATA !== 'true' ? { isDemo: { $ne: true } } : {}),
       },
     ];
+
+    // Customers & booking views ONLY see workers who are currently online
+    if (!allowOffline) {
+      conditions.push({
+        isOnline: true,
+        availability: { $ne: 'offline' },
+        availabilityStatus: { $ne: 'Offline' },
+      });
+    }
 
     if (trade && trade !== 'all') {
       const tradeClean = trade.split('&')[0].trim();
@@ -66,7 +94,14 @@ exports.getWorkerById = async (req, res) => {
     }
 
     const worker = await User.findById(req.params.id).select('-password');
-    if (!worker || worker.role !== 'handyman' || worker.verificationStatus !== 'Verified') {
+    const isWorkerRole = worker && (worker.role === 'handyman' || worker.role === 'worker');
+    const isVerified = worker && (
+      worker.isApproved === true ||
+      ['Verified', 'verified', 'approved'].includes(worker.verificationStatus) ||
+      worker.overallStatus === 'approved' ||
+      worker.isVerified === true
+    );
+    if (!isWorkerRole || !isVerified) {
       return res.status(404).json({ message: 'Handyman not found or pending verification' });
     }
 

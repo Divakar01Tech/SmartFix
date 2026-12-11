@@ -23,7 +23,11 @@ const WorkerCard = ({ worker = {}, index = 0, confirmedBooking = false }) => {
     `Hello ${safeWorker.name || 'Specialist'}, I saw your ${safeWorker.trade || 'service'} profile on SmartFix. Are you available for service?`
   );
 
-  const isWorkerOnline = safeWorker.isAvailable !== false && safeWorker.isOnline !== false;
+  const isWorkerOnline =
+    safeWorker.isOnline === true &&
+    safeWorker.isAvailable !== false &&
+    safeWorker.availability !== 'offline' &&
+    safeWorker.availabilityStatus !== 'Offline';
 
   const experienceDisplay =
     typeof safeWorker.experience === 'string'

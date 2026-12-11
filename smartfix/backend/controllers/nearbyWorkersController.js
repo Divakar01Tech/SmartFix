@@ -15,6 +15,9 @@ exports.getNearbyWorkers = async (req, res) => {
 
     const query = {
       role: { $in: ['handyman', 'worker'] },
+      isOnline: true,
+      isBlocked: { $ne: true },
+      isSuspended: { $ne: true },
       $and: [
         {
           $or: [
@@ -28,6 +31,7 @@ exports.getNearbyWorkers = async (req, res) => {
             { verificationStatus: { $in: ['approved', 'Verified', 'verified'] } },
             { overallStatus: 'approved' },
             { isVerified: true },
+            { isApproved: true },
           ],
         },
       ],
@@ -57,27 +61,14 @@ exports.getNearbyWorkers = async (req, res) => {
     let workers = [];
     try {
       workers = await User.find(query)
-        .select('trade subServices currentLocation lat lng _id availabilityStatus isAvailable')
+        .select('trade subServices currentLocation lat lng _id availabilityStatus isAvailable isOnline availability')
         .lean();
     } catch (geoErr) {
-      // If 2dsphere index query fails or coords not indexed yet, fallback without $near
+      // If 2dsphere index query fails or coords not indexed yet, fallback without $near (still strictly online + available)
       delete query.currentLocation;
       workers = await User.find(query)
-        .select('trade subServices currentLocation lat lng _id availabilityStatus isAvailable')
+        .select('trade subServices currentLocation lat lng _id availabilityStatus isAvailable isOnline availability')
         .limit(10)
-        .lean();
-    }
-
-    // If still no workers found with exact filters, find any verified approved workers in category
-    if (workers.length === 0) {
-      const fallbackQuery = {
-        role: { $in: ['handyman', 'worker'] },
-        overallStatus: 'approved',
-      };
-      if (category) fallbackQuery.trade = category;
-      workers = await User.find(fallbackQuery)
-        .select('trade subServices currentLocation lat lng _id')
-        .limit(5)
         .lean();
     }
 
@@ -114,19 +105,41 @@ exports.updateAvailability = async (req, res) => {
     const { lat, lng, status } = req.body;
     
     // Status can be Available, Busy, Offline
-    const update = {};
+    const update = { lastSeenAt: new Date() };
     if (status) {
-      update.availabilityStatus = status;
+      const normalized = String(status).toLowerCase();
+      update.availabilityStatus = normalized.charAt(0).toUpperCase() + normalized.slice(1);
+      update.availability = normalized;
+      update.isAvailable = normalized === 'available';
+      update.isOnline = normalized !== 'offline';
+      update.manualOffline = normalized === 'offline';
     }
 
     if (lat && lng && (status === 'Available' || !status)) {
+      update.lat = Number(lat);
+      update.lng = Number(lng);
+      update.locationUpdatedAt = new Date();
       update.currentLocation = {
+        type: 'Point',
+        coordinates: [Number(lng), Number(lat)]
+      };
+      update.locationPoint = {
         type: 'Point',
         coordinates: [Number(lng), Number(lat)]
       };
     }
 
-    await User.findByIdAndUpdate(req.user.id, update);
+    const updated = await User.findByIdAndUpdate(req.user.id, { $set: update }, { new: true });
+    const io = req.app?.get('io');
+    if (io && updated) {
+      io.emit('worker-online-update', {
+        workerId: String(updated._id),
+        isOnline: !!updated.isOnline,
+        isAvailable: !!updated.isAvailable,
+        availability: updated.availability,
+        availabilityStatus: updated.availabilityStatus,
+      });
+    }
 
     res.json({ success: true });
   } catch (error) {

@@ -22,13 +22,21 @@ async function matchWorkersForCategory(trade, locationQuery = '', userLat = 9.84
     const conditions = [
       {
         role: { $in: ['handyman', 'worker'] },
+        isOnline: true,
         isBlocked: { $ne: true },
+        isSuspended: { $ne: true },
+        $or: [
+          { isAvailable: true },
+          { availabilityStatus: { $in: ['Available', 'available'] } },
+          { availability: 'available' },
+        ],
       },
       {
         $or: [
           { verificationStatus: { $in: ['Verified', 'verified', 'approved'] } },
           { overallStatus: 'approved' },
           { isVerified: true },
+          { isApproved: true },
         ],
       },
     ];

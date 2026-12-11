@@ -395,7 +395,9 @@ export const apiService = {
   getWorkers: async (params = {}) => {
     try {
       const queryStr = new URLSearchParams(params).toString();
-      const res = await fetch(`${API_BASE}/workers${queryStr ? `?${queryStr}` : ''}`);
+      const res = await fetch(`${API_BASE}/workers${queryStr ? `?${queryStr}` : ''}`, {
+        headers: getHeaders(),
+      });
       if (!res.ok) throw new Error('Failed to fetch workers');
       const data = await res.json();
       return data.workers || [];
@@ -1171,19 +1173,40 @@ export const apiService = {
     return data;
   },
 
-  workerToggleAvailability: async (availability, token) => {
+  workerToggleAvailability: async (availability, token, coords = null) => {
     const authToken = token || getPortalToken('worker') || localStorage.getItem('smartfix_worker_token') || localStorage.getItem('smartfix_token');
+    const payload = { availability };
+    if (coords && Number.isFinite(Number(coords.lat)) && Number.isFinite(Number(coords.lng))) {
+      payload.lat = Number(coords.lat);
+      payload.lng = Number(coords.lng);
+    }
     const res = await fetch(`${API_BASE}/worker/availability`, {
       method: 'PATCH',
       headers: {
         'Content-Type': 'application/json',
         'Authorization': `Bearer ${authToken}`,
       },
-      body: JSON.stringify({ availability }),
+      body: JSON.stringify(payload),
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.message || 'Failed to update availability.');
     return data;
+  },
+
+  workerSendHeartbeat: async (payload = {}, token = null) => {
+    const authToken = token || getPortalToken('worker') || localStorage.getItem('smartfix_worker_token') || localStorage.getItem('smartfix_token');
+    if (!authToken) return null;
+    const res = await fetch(`${API_BASE}/worker/heartbeat`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${authToken}`,
+      },
+      body: JSON.stringify(payload),
+      keepalive: Boolean(payload?.offline),
+    });
+    if (!res.ok) return null;
+    return await res.json();
   },
 
   workerGetEarnings: async (token) => {

@@ -4,6 +4,7 @@ import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import { HOME_SERVICES } from '../data/servicesData';
 import { apiService } from '../services/api';
+import socket from '../services/socket';
 import OnlineWorkersWidget from '../components/OnlineWorkersWidget';
 import HandymanMap from '../components/HandymanMap';
 import { Search, ShieldCheck, Clock, Star, ArrowRight, CheckCircle2, Sparkles, UserPlus, HeartHandshake, Zap, MapPin, DollarSign, Wrench, Map, Eye, X, ChevronRight, Layers, Tag } from 'lucide-react';
@@ -63,11 +64,16 @@ const Home = () => {
       try {
         const data = await apiService.getWorkers();
         if (data && Array.isArray(data)) {
-          setWorkers(data);
+          setWorkers(data.filter((w) => w.isOnline === true && w.availability !== 'offline' && w.availabilityStatus !== 'Offline'));
         }
       } catch (e) {}
     };
     loadHomeWorkers();
+    if (!socket) return;
+    socket.on('worker-online-update', loadHomeWorkers);
+    return () => {
+      socket.off('worker-online-update', loadHomeWorkers);
+    };
   }, []);
 
   const handleHeroSearch = (e) => {
@@ -346,7 +352,7 @@ const Home = () => {
                 <span className="fw-bold" style={{ fontSize: '0.9rem' }}>Live GPS Radar: Tamil Nadu</span>
               </div>
               <span className="badge bg-success-subtle text-success border border-success-subtle px-3 py-1 rounded-pill fw-bold">
-                {workers.filter(w => w.isOnline !== false).length} Active Technicians Online
+                {workers.filter(w => w.isOnline === true).length} Active Technicians Online
               </span>
             </div>
             <div className="card-body p-0" style={{ height: '420px', position: 'relative' }}>

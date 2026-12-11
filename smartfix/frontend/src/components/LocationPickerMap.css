@@ -1,9 +1,9 @@
 .location-picker-wrapper {
-  margin-top: 1rem;
-  margin-bottom: 1.5rem;
+  margin-top: 0;
+  margin-bottom: 0;
   background: #f8fafc;
-  padding: 14px;
-  border-radius: 14px;
+  padding: 12px;
+  border-radius: 12px;
   border: 1px solid #e2e8f0;
 }
 
@@ -11,6 +11,8 @@
   display: flex;
   justify-content: space-between;
   align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
   margin-bottom: 10px;
 }
 
@@ -49,12 +51,90 @@
   border-color: #86efac;
 }
 
+.picker-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.floating-layer-switcher {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  background: #ffffff;
+  padding: 3px;
+  border-radius: 20px;
+  border: 1px solid #e2e8f0;
+}
+
+.layer-tab {
+  border: none;
+  background: transparent;
+  color: #64748b;
+  padding: 4px 10px;
+  border-radius: 14px;
+  font-size: 0.76rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.layer-tab.active {
+  background: #2563eb;
+  color: #ffffff;
+}
+
+.toolbar-gps-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  background: #ffffff;
+  color: #334155;
+  border: 1px solid #cbd5e1;
+  padding: 5px 11px;
+  border-radius: 20px;
+  font-size: 0.76rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.toolbar-gps-pill.active {
+  background: #2563eb;
+  color: #ffffff;
+  border-color: #2563eb;
+}
+
+.picker-alert {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 0.82rem;
+  margin-bottom: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+}
+
+.picker-alert-error {
+  color: #b91c1c;
+  background: #fef2f2;
+  border: 1px solid #fca5a5;
+}
+
+.picker-alert-info {
+  color: #1d4ed8;
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+}
+
 .spin-icon {
   animation: spin 1s linear infinite;
 }
 
 .picker-map-frame {
-  height: 220px;
+  height: 280px;
   border-radius: 12px;
   overflow: hidden;
   border: 1px solid #cbd5e1;
@@ -65,7 +145,8 @@
   height: 100%;
 }
 
-.location-picker-pin {
+.location-picker-pin,
+.location-live-dot {
   background: transparent;
 }
 
@@ -85,6 +166,24 @@
   background: rgba(37, 99, 235, 0.4);
   animation: pulse 1.8s infinite;
   bottom: 0;
+}
+
+.live-blue-dot {
+  position: relative;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #2563eb;
+  border: 2.5px solid #ffffff;
+  box-shadow: 0 0 8px rgba(37, 99, 235, 0.65);
+}
+
+.live-blue-ring {
+  position: absolute;
+  inset: -6px;
+  border-radius: 50%;
+  border: 2px solid rgba(37, 99, 235, 0.45);
+  animation: pulse 2s infinite;
 }
 
 @keyframes pulse {

@@ -353,7 +353,12 @@ exports.getMe = async (req, res) => {
     const user = await User.findById(req.user.id);
     if (!user) return res.status(404).json({ success: false, message: 'User not found' });
     const userRole = user.role === 'handyman' ? 'worker' : user.role;
-    const safeObj = user.toSafeUser ? user.toSafeUser() : { id: user._id, name: user.name, email: user.email, role: userRole };
+    const safeObj =
+      userRole === 'worker' && user.toSafeWorker
+        ? user.toSafeWorker()
+        : user.toSafeUser
+        ? user.toSafeUser()
+        : { id: user._id, name: user.name, email: user.email, role: userRole };
     res.status(200).json({
       success: true,
       user: {

@@ -16,7 +16,11 @@ export default function WorkerNavbar() {
     logoutWorker();
   };
 
-  const isOnline = workerUser?.isOnline !== false;
+  const isOnline = Boolean(
+    workerUser?.isOnline &&
+      workerUser?.availability !== 'offline' &&
+      workerUser?.availabilityStatus !== 'Offline'
+  );
 
   return (
     <header className="worker-navbar shadow-sm sticky-top">

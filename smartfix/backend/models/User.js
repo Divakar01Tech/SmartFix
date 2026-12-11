@@ -156,6 +156,14 @@ const userSchema = new mongoose.Schema(
       type: Boolean,
       default: false,
     },
+    manualOffline: {
+      type: Boolean,
+      default: false,
+    },
+    lastSeenAt: {
+      type: Date,
+      default: null,
+    },
     // AI-generated Bio
     bioEn: {
       type: String,
@@ -584,6 +592,11 @@ userSchema.methods.toSafeWorker = function () {
       completedAt: this.interview?.completedAt || null,
     },
     availability: this.availability || (this.availabilityStatus?.toLowerCase() || 'offline'),
+    availabilityStatus: this.availabilityStatus || 'Offline',
+    isOnline: !!this.isOnline,
+    isAvailable: !!this.isAvailable,
+    manualOffline: !!this.manualOffline,
+    lastSeenAt: this.lastSeenAt || null,
     rating: this.rating,
     ratingCount: this.ratingCount || 0,
     workerId: this.workerId || '',

@@ -77,6 +77,9 @@ exports.findNearestCaptains = async (req, res) => {
       const conditions = [
         {
           role: { $in: ['handyman', 'worker'] },
+          isOnline: true,
+          isBlocked: { $ne: true },
+          isSuspended: { $ne: true },
           $or: [
             { isAvailable: true },
             { availabilityStatus: { $in: ['Available', 'available'] } },
@@ -153,6 +156,11 @@ exports.requestDispatch = async (req, res) => {
     let assignedWorker = null;
     if (workerId && mongoose.Types.ObjectId.isValid(workerId)) {
       assignedWorker = await User.findById(workerId).catch(() => null);
+      if (assignedWorker && (assignedWorker.isOnline === false || assignedWorker.availability === 'offline' || assignedWorker.availabilityStatus === 'Offline')) {
+        return res.status(400).json({
+          message: `Technician "${assignedWorker.name}" is currently offline. Please select an online technician or use instant auto-dispatch.`,
+        });
+      }
       if (assignedWorker && assignedWorker.lat && assignedWorker.lng && pLat && pLng) {
         const dist = calculateDistance(pLat, pLng, assignedWorker.lat, assignedWorker.lng);
         if (dist > 5.0) {

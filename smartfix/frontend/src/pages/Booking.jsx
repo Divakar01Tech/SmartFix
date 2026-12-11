@@ -58,10 +58,16 @@ const Booking = () => {
   const [dispatchingModal, setDispatchingModal] = useState(false);
   const [createdBooking, setCreatedBooking] = useState(null);
 
-  // GPS and Radial Dispatch State - Default active immediately to prevent blocking
-  const [userLat, setUserLat] = useState(user?.lat || user?.liveLocation?.coordinates?.[1] || 9.9252);
-  const [userLng, setUserLng] = useState(user?.lng || user?.liveLocation?.coordinates?.[0] || 78.1198);
-  const [gpsActive, setGpsActive] = useState(true);
+  // GPS and Radial Dispatch State
+  const savedUserLat = Number(user?.lat ?? user?.liveLocation?.coordinates?.[1]);
+  const savedUserLng = Number(user?.lng ?? user?.liveLocation?.coordinates?.[0]);
+  const hasSavedUserCoords =
+    Number.isFinite(savedUserLat) && Number.isFinite(savedUserLng) && savedUserLat !== 0 && savedUserLng !== 0;
+
+  const [userLat, setUserLat] = useState(hasSavedUserCoords ? savedUserLat : 9.8433);
+  const [userLng, setUserLng] = useState(hasSavedUserCoords ? savedUserLng : 78.4809);
+  const [gpsActive, setGpsActive] = useState(hasSavedUserCoords);
+  const [locationSource, setLocationSource] = useState(hasSavedUserCoords ? 'saved' : 'detecting');
   const [gpsLoading, setGpsLoading] = useState(false);
   const [gpsError, setGpsError] = useState('');
   const [workerDistance, setWorkerDistance] = useState(null);
@@ -123,20 +129,30 @@ const Booking = () => {
     return () => { isMounted = false; };
   }, [workerId]);
 
-  // Non-blocking auto-detect GPS on mount with instant default address
+  // Listen for real-time worker online/offline changes
   useEffect(() => {
-    setAddress((prev) => prev || 'Service Location (Your Location, Tamil Nadu)');
-    getUserCurrentLocation({ enableHighAccuracy: false, timeout: 3000 })
-      .then((coords) => {
-        if (coords && coords.lat && coords.lng) {
-          setUserLat(coords.lat);
-          setUserLng(coords.lng);
-          setGpsActive(true);
-          setAddress((prev) => (prev.includes('Service Location') ? `Service Location (${coords.city || 'Tamil Nadu'})` : prev));
-        }
-      })
-      .catch((err) => console.warn('Auto GPS fetch in Booking page:', err.message));
-  }, []);
+    if (!socket || !workerId) return;
+    const handleWorkerOnlineUpdate = (payload) => {
+      if (!payload?.workerId) return;
+      if (String(payload.workerId) === String(workerId)) {
+        setWorker((prev) =>
+          prev
+            ? {
+                ...prev,
+                isOnline: payload.isOnline,
+                isAvailable: payload.isAvailable ?? payload.isOnline,
+                availability: payload.availability || (payload.isOnline ? 'available' : 'offline'),
+                availabilityStatus: payload.isOnline ? 'Available' : 'Offline',
+              }
+            : prev
+        );
+      }
+    };
+    socket.on('worker-online-update', handleWorkerOnlineUpdate);
+    return () => {
+      socket.off('worker-online-update', handleWorkerOnlineUpdate);
+    };
+  }, [workerId]);
 
   // Haversine distance calculation
   const haversineKm = (lat1, lon1, lat2, lon2) => {
@@ -239,8 +255,20 @@ const Booking = () => {
       return;
     }
 
+    const workerIsOnline =
+      worker &&
+      worker.isOnline !== false &&
+      worker.isAvailable !== false &&
+      worker.availability !== 'offline' &&
+      worker.availabilityStatus !== 'Offline';
+
+    if (!workerIsOnline) {
+      setErrorMsg('This technician is currently offline. Please choose an online technician or use instant auto-dispatch.');
+      return;
+    }
+
     if (!gpsActive || !userLat || !userLng) {
-      setErrorMsg('📍 Please detect your live GPS location before booking. This is required for worker matching within 5 km.');
+      setErrorMsg('📍 Please detect your live GPS location or pin your spot on the map before booking.');
       return;
     }
 
@@ -404,8 +432,12 @@ const Booking = () => {
             <div className="ticket-row"><span>Service:</span> <strong>{worker.trade}</strong></div>
             <div className="ticket-row"><span>Service Address:</span> <strong>{address}</strong></div>
             <div className="ticket-row">
-              <span>Your GPS:</span>
-              <strong>{userLat ? `${userLat.toFixed(4)}, ${userLng.toFixed(4)}` : 'Not captured'}</strong>
+              <span>Your Live GPS:</span>
+              <strong>
+                {userLat && userLng
+                  ? `${Number(userLat).toFixed(5)}, ${Number(userLng).toFixed(5)} (${locationSource === 'gps' ? 'Live GPS' : locationSource === 'ip' ? 'Network' : 'Pinned Spot'})`
+                  : 'Not captured'}
+              </strong>
             </div>
             <div className="ticket-row"><span>Estimated Rate:</span> <strong>₹{worker.ratePerHour}/hr</strong></div>
             <div className="ticket-row"><span>Booking Time:</span> <strong>{new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: true })}</strong></div>
@@ -476,7 +508,24 @@ const Booking = () => {
         <div className="radius-badge">📍 5 km radius only</div>
       </div>
 
-      {user?.role === 'handyman' && (worker?._id === user?._id || worker?.id === user?.id || (worker?.trade && user?.trade && worker.trade.toLowerCase().trim() === user.trade.toLowerCase().trim())) ? (
+      {worker && (worker.isOnline === false || worker.isAvailable === false || worker.availability === 'offline' || worker.availabilityStatus === 'Offline') ? (
+        <div className="alert alert-warning border-0 shadow-sm rounded-4 p-4 my-4">
+          <h4 className="fw-bold text-dark mb-2 d-flex align-items-center gap-2">
+            <AlertTriangle size={20} className="text-warning" /> Technician Currently Offline
+          </h4>
+          <p className="text-secondary mb-3">
+            <strong>{worker.name}</strong> ({worker.trade}) is currently offline and not accepting direct bookings right now. Please select an online technician or use instant auto-dispatch.
+          </p>
+          <div className="d-flex flex-wrap gap-2">
+            <button type="button" className="btn btn-primary fw-bold rounded-3 px-4" onClick={() => navigate('/customer/experts')}>
+              Browse Online Technicians
+            </button>
+            <button type="button" className="btn btn-outline-primary fw-bold rounded-3 px-4" onClick={() => navigate(`/customer/book?category=${encodeURIComponent(worker.trade || '')}`)}>
+              Auto-Match Nearest Online Pro
+            </button>
+          </div>
+        </div>
+      ) : user?.role === 'handyman' && (worker?._id === user?._id || worker?.id === user?.id || (worker?.trade && user?.trade && worker.trade.toLowerCase().trim() === user.trade.toLowerCase().trim())) ? (
         <div className="alert alert-warning border-0 shadow-sm rounded-4 p-4 my-4">
           <h4 className="fw-bold text-dark mb-2 d-flex align-items-center gap-2">
             <AlertTriangle size={20} className="text-warning" /> Same Trade Booking Restriction
@@ -513,11 +562,15 @@ const Booking = () => {
 
               <div style={{ borderRadius: '12px', overflow: 'hidden', border: '1px solid #cbd5e1', marginBottom: '12px' }}>
                 <LocationPickerMap
+                  externalLat={userLat}
+                  externalLng={userLng}
+                  autoLocate={true}
                   onLocationSelect={(coords) => {
                     if (coords?.lat && coords?.lng) {
                       setUserLat(coords.lat);
                       setUserLng(coords.lng);
                       setGpsActive(true);
+                      setLocationSource(coords.source || 'gps');
                       if (worker?.lat && worker?.lng) {
                         const dist = haversineKm(coords.lat, coords.lng, worker.lat, worker.lng);
                         setWorkerDistance(dist);
@@ -543,8 +596,10 @@ const Booking = () => {
                   onChange={(e) => setAddress(e.target.value)}
                   required
                 />
-                <small style={{ fontSize: '0.75rem', color: '#64748b' }}>
-                  📍 Pinned spot coordinates: <strong>{Number(userLat).toFixed(4)}, {Number(userLng).toFixed(4)}</strong>
+                <small style={{ fontSize: '0.75rem', color: gpsActive ? '#059669' : '#64748b', fontWeight: 600 }}>
+                  {gpsActive
+                    ? `📍 Live Spot Confirmed (${locationSource === 'gps' ? 'Device GPS' : locationSource === 'ip' ? 'Network Approx' : 'Pinned on Map'}): ${Number(userLat).toFixed(5)}, ${Number(userLng).toFixed(5)}`
+                    : '⏳ Detecting your live location — or tap on the map above to pin your spot.'}
                 </small>
               </div>
             </div>

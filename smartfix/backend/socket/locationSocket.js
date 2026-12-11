@@ -1,3 +1,4 @@
+const mongoose = require('mongoose');
 const Booking = require('../models/Booking');
 const User = require('../models/User');
 const jwt = require('jsonwebtoken');
@@ -15,7 +16,88 @@ function getDistanceFromLatLonInMeters(lat1, lon1, lat2, lon2) {
   return R * c; // Distance in meters
 }
 
+function isWorkerApproved(workerDoc) {
+  if (!workerDoc || workerDoc.isBlocked || workerDoc.isSuspended) return false;
+  const vStatus = String(workerDoc.verificationStatus || '').toLowerCase();
+  const oStatus = String(workerDoc.overallStatus || '').toLowerCase();
+  return (
+    workerDoc.isApproved === true ||
+    vStatus === 'approved' ||
+    vStatus === 'verified' ||
+    oStatus === 'approved'
+  );
+}
+
+let stalePresenceInterval = null;
+
 function initLocationSocket(io) {
+  // Track live socket connections per workerId for real-time online/offline monitoring
+  const onlineWorkerSockets = new Map();
+  const offlineTimers = new Map();
+
+  const updateWorkerPresenceInDb = async (workerId, { isOnline, availability, manualOffline, lat, lng }) => {
+    if (mongoose.connection.readyState !== 1) return null;
+    const nextAvail = availability || (isOnline ? 'available' : 'offline');
+    const nextStatus = nextAvail.charAt(0).toUpperCase() + nextAvail.slice(1);
+    const update = {
+      isOnline: !!isOnline,
+      isAvailable: nextAvail === 'available',
+      availability: nextAvail,
+      availabilityStatus: nextStatus,
+      lastSeenAt: new Date(),
+    };
+    if (typeof manualOffline === 'boolean') {
+      update.manualOffline = manualOffline;
+    }
+    if (Number.isFinite(Number(lat)) && Number.isFinite(Number(lng))) {
+      update.lat = Number(lat);
+      update.lng = Number(lng);
+      update.locationUpdatedAt = new Date();
+      update.currentLocation = { type: 'Point', coordinates: [Number(lng), Number(lat)] };
+      update.locationPoint = { type: 'Point', coordinates: [Number(lng), Number(lat)] };
+    }
+    const updated = await User.findByIdAndUpdate(workerId, { $set: update }, { new: true }).lean().catch(() => null);
+    io.emit('worker-online-update', {
+      workerId: String(workerId),
+      isOnline: update.isOnline,
+      isAvailable: update.isAvailable,
+      availability: update.availability,
+      availabilityStatus: update.availabilityStatus,
+      lastSeenAt: update.lastSeenAt,
+    });
+    return updated;
+  };
+
+  // Sweep stale workers whose last heartbeat > 90s and who have no active socket
+  if (stalePresenceInterval) clearInterval(stalePresenceInterval);
+  stalePresenceInterval = setInterval(async () => {
+    if (mongoose.connection.readyState !== 1) return;
+    try {
+      const cutoff = new Date(Date.now() - 90 * 1000);
+      const staleWorkers = await User.find({
+        role: { $in: ['handyman', 'worker'] },
+        isOnline: true,
+        $or: [{ lastSeenAt: { $lt: cutoff } }, { lastSeenAt: null }],
+      })
+        .select('_id')
+        .lean();
+
+      for (const w of staleWorkers) {
+        const wId = String(w._id);
+        const activeSet = onlineWorkerSockets.get(wId);
+        if (!activeSet || activeSet.size === 0) {
+          await updateWorkerPresenceInDb(wId, {
+            isOnline: false,
+            availability: 'offline',
+            manualOffline: false,
+          });
+        }
+      }
+    } catch (err) {
+      console.warn('Worker stale presence sweep notice:', err.message);
+    }
+  }, 30000);
+
   // 1. & 2. Socket authentication middleware
   io.use((socket, next) => {
     const token = socket.handshake.auth?.token;
@@ -26,7 +108,7 @@ function initLocationSocket(io) {
       const JWT_SECRET = process.env.JWT_SECRET || 'smartfix_secret_key_2026';
       const decoded = jwt.verify(token, JWT_SECRET);
       const role = (decoded.role === 'handyman' ? 'worker' : (decoded.role || 'customer')).toLowerCase();
-      socket.user = { userId: decoded.id || decoded.userId, role };
+      socket.user = { userId: String(decoded.id || decoded.userId), role };
       next();
     } catch (err) {
       return next(new Error('Authentication error: Invalid token'));
@@ -36,20 +118,130 @@ function initLocationSocket(io) {
   // Memory map to throttle location updates per booking (Requirement 4)
   const locationThrottler = new Map();
 
-  io.on('connection', (socket) => {
-    console.log(`⚡ Authenticated Socket connected: ${socket.id} (User: ${socket.user.userId}, Role: ${socket.user.role})`);
+  io.on('connection', async (socket) => {
+    const userId = socket.user.userId;
+    const role = socket.user.role;
+    console.log(`⚡ Authenticated Socket connected: ${socket.id} (User: ${userId}, Role: ${role})`);
+
+    socket.join(`user-${userId}`);
+
+    // Worker presence registration on connect
+    if (role === 'worker') {
+      socket.join(`worker-${userId}`);
+      if (offlineTimers.has(userId)) {
+        clearTimeout(offlineTimers.get(userId));
+        offlineTimers.delete(userId);
+      }
+      if (!onlineWorkerSockets.has(userId)) {
+        onlineWorkerSockets.set(userId, new Set());
+      }
+      onlineWorkerSockets.get(userId).add(socket.id);
+
+      try {
+        if (mongoose.connection.readyState === 1) {
+          const workerDoc = await User.findById(userId).select('isApproved verificationStatus overallStatus isBlocked isSuspended manualOffline isOnline availability').lean();
+          if (isWorkerApproved(workerDoc) && !workerDoc.manualOffline) {
+            await updateWorkerPresenceInDb(userId, {
+              isOnline: true,
+              availability: workerDoc.availability === 'busy' ? 'busy' : 'available',
+              manualOffline: false,
+            });
+          }
+        }
+      } catch (err) {
+        console.warn('Worker connect presence error:', err.message);
+      }
+    }
 
     // Join user-specific room
     socket.on('join-user', () => {
-      const room = `user-${socket.user.userId}`;
+      const room = `user-${userId}`;
       socket.join(room);
+      if (role === 'worker') {
+        socket.join(`worker-${userId}`);
+      }
     });
 
     // Join admin room
     socket.on('join-admin-room', () => {
-      if (socket.user.role === 'admin') {
+      if (role === 'admin') {
         socket.join('admin-room');
       }
+    });
+
+    // Worker live presence heartbeat (monitors active browser tab & coordinates)
+    socket.on('worker:heartbeat', async (data) => {
+      if (role !== 'worker') return;
+      try {
+        const { lat, lng } = data || {};
+        const workerDoc = await User.findById(userId).select('isApproved verificationStatus overallStatus isBlocked isSuspended manualOffline isOnline availability').lean();
+        if (!isWorkerApproved(workerDoc)) return;
+
+        if (workerDoc.manualOffline) {
+          // Keep offline if worker manually switched offline, only update lastSeenAt
+          await User.findByIdAndUpdate(userId, { $set: { lastSeenAt: new Date() } }).catch(() => {});
+          return;
+        }
+
+        const nextAvail = workerDoc.availability === 'busy' ? 'busy' : 'available';
+        if (!workerDoc.isOnline) {
+          await updateWorkerPresenceInDb(userId, {
+            isOnline: true,
+            availability: nextAvail,
+            manualOffline: false,
+            lat,
+            lng,
+          });
+        } else {
+          const patch = { lastSeenAt: new Date() };
+          if (Number.isFinite(Number(lat)) && Number.isFinite(Number(lng))) {
+            patch.lat = Number(lat);
+            patch.lng = Number(lng);
+            patch.locationUpdatedAt = new Date();
+            patch.currentLocation = { type: 'Point', coordinates: [Number(lng), Number(lat)] };
+            patch.locationPoint = { type: 'Point', coordinates: [Number(lng), Number(lat)] };
+          }
+          await User.findByIdAndUpdate(userId, { $set: patch }).catch(() => {});
+        }
+      } catch (err) {
+        console.warn('worker:heartbeat error:', err.message);
+      }
+    });
+
+    // Worker manual online/offline toggle via socket
+    socket.on('worker-status-changed', async (data) => {
+      if (role !== 'worker') return;
+      try {
+        const desiredOnline = Boolean(data?.isOnline);
+        const workerDoc = await User.findById(userId).select('isApproved verificationStatus overallStatus isBlocked isSuspended').lean();
+        if (desiredOnline && !isWorkerApproved(workerDoc)) {
+          socket.emit('error', 'Worker must be approved by Admin before going online.');
+          return;
+        }
+        await updateWorkerPresenceInDb(userId, {
+          isOnline: desiredOnline,
+          availability: desiredOnline ? (data?.availability === 'busy' ? 'busy' : 'available') : 'offline',
+          manualOffline: !desiredOnline,
+          lat: data?.lat,
+          lng: data?.lng,
+        });
+      } catch (err) {
+        console.warn('worker-status-changed error:', err.message);
+      }
+    });
+
+    // Explicit worker offline signal (tab close / logout)
+    socket.on('worker:offline', async () => {
+      if (role !== 'worker') return;
+      if (offlineTimers.has(userId)) {
+        clearTimeout(offlineTimers.get(userId));
+        offlineTimers.delete(userId);
+      }
+      await updateWorkerPresenceInDb(userId, {
+        isOnline: false,
+        availability: 'offline',
+        manualOffline: false,
+      });
     });
 
     // 3. Room-per-booking architecture with strict access control
@@ -119,15 +311,32 @@ function initLocationSocket(io) {
     // 4. Location update event (with 3-5 sec throttling & no full history bloat)
     const handleLocationUpdate = async (data) => {
       const { bookingId, latitude, longitude, timestamp } = data || {};
-      if (!bookingId || !latitude || !longitude) return;
+      if (!Number.isFinite(Number(latitude)) || !Number.isFinite(Number(longitude))) return;
 
+      const throttleKey = bookingId || `worker:${userId}`;
       // Throttle: ignore if updated in the last 4 seconds
-      const lastUpdate = locationThrottler.get(bookingId);
+      const lastUpdate = locationThrottler.get(throttleKey);
       const now = Date.now();
       if (lastUpdate && (now - lastUpdate < 4000)) {
         return; // drop update
       }
-      locationThrottler.set(bookingId, now);
+      locationThrottler.set(throttleKey, now);
+
+      // Always keep worker's live position & lastSeenAt updated if emitted by a worker
+      if (role === 'worker' && mongoose.connection.readyState === 1) {
+        User.findByIdAndUpdate(userId, {
+          $set: {
+            lat: Number(latitude),
+            lng: Number(longitude),
+            locationUpdatedAt: new Date(),
+            lastSeenAt: new Date(),
+            currentLocation: { type: 'Point', coordinates: [Number(longitude), Number(latitude)] },
+            locationPoint: { type: 'Point', coordinates: [Number(longitude), Number(latitude)] },
+          },
+        }).catch(() => {});
+      }
+
+      if (!bookingId) return;
 
       try {
         const booking = await Booking.findById(bookingId).populate('customer', 'lat lng locationPoint address');
@@ -183,7 +392,31 @@ function initLocationSocket(io) {
 
     socket.on('disconnect', () => {
       console.log(`🔌 Socket disconnected: ${socket.id}`);
-      // 7. No tracking state dropped on disconnect, lastKnownLocation remains in DB
+      // 7. Booking tracking state remains in DB; monitor worker online/offline presence with grace period
+      if (role === 'worker') {
+        const activeSet = onlineWorkerSockets.get(userId);
+        if (activeSet) {
+          activeSet.delete(socket.id);
+          if (activeSet.size === 0) {
+            onlineWorkerSockets.delete(userId);
+            if (offlineTimers.has(userId)) {
+              clearTimeout(offlineTimers.get(userId));
+            }
+            const timer = setTimeout(async () => {
+              offlineTimers.delete(userId);
+              const currentSet = onlineWorkerSockets.get(userId);
+              if (!currentSet || currentSet.size === 0) {
+                await updateWorkerPresenceInDb(userId, {
+                  isOnline: false,
+                  availability: 'offline',
+                  manualOffline: false,
+                });
+              }
+            }, 12000);
+            offlineTimers.set(userId, timer);
+          }
+        }
+      }
     });
 
     // Note: Kept standard WebRTC calls for Voice/Video below (unchanged, just migrated auth)

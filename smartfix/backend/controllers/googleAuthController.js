@@ -149,8 +149,36 @@ exports.googleAuth = async (req, res) => {
         user.isEmailVerified = true;
         modified = true;
       }
+      if (targetRole === 'worker') {
+        const isApproved =
+          user.isApproved === true ||
+          ['approved', 'verified'].includes(String(user.verificationStatus || '').toLowerCase()) ||
+          String(user.overallStatus || '').toLowerCase() === 'approved';
+        if (isApproved) {
+          user.isOnline = true;
+          user.isAvailable = true;
+          user.availability = 'available';
+          user.availabilityStatus = 'Available';
+          user.manualOffline = false;
+          user.lastSeenAt = new Date();
+          modified = true;
+        }
+      }
       if (modified) {
         await user.save();
+      }
+      if (targetRole === 'worker' && user.isOnline) {
+        const io = req.app?.get('io');
+        if (io) {
+          io.emit('worker-online-update', {
+            workerId: String(user._id),
+            isOnline: true,
+            isAvailable: true,
+            availability: 'available',
+            availabilityStatus: 'Available',
+            lastSeenAt: user.lastSeenAt,
+          });
+        }
       }
 
       const authToken = generateToken(user);
